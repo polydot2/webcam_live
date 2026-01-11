@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0"> <!-- Pour mobile -->
+    <title>Mini Stream Switcher</title>
+    <script src="https://cdn.jsdelivr.net/npm/hls.js@latest"></script> <!-- Lib HLS.js pour m3u8 -->
+    <style>
+        body {
+            margin: 0;
+            background: #000;
+            color: white;
+            font-family: Arial;
+            overflow: hidden; /* Bloque scroll global */
+        }
+        #container {
+            width: 100vw;
+            height: 100vh;
+            position: relative;
+            display: flex; /* Flex pour siblings vidéo/grille */
+            flex-direction: column;
+            overflow: visible; /* Laisse respirer la grille */
+        }
+      
+        /* Mode Unique */
+        #video {
+            width: 100%;
+            height: 100%;
+            object-fit: contain; /* Fit entier, sans crop */
+            display: block;
+            flex: 1;
+        }
+      
+        /* Mode Grille */
+        #grid {
+            display: none;
+            width: 80%;
+            height: 100%; /* Full, sans calc */
+            margin: 0 auto; /* Centre horizontalement la grille */
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            grid-template-rows: 1fr 1fr;
+            gap: 0; /* Zéro pour éviter overflow */
+            padding: 0;
+            box-sizing: border-box;
+            overflow: visible; /* Pas de clip */
+        }
+        .grid-item {
+            display: flex;
+            flex-direction: column;
+            background: #000;
+            box-sizing: border-box;
+        }
+        .grid-video {
+            width: 100%;
+            height: calc(100% - 25px); /* Espace fixe pour label */
+        }
+        .label-container {
+            height: 25px; /* Fixe, toujours visible */
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            background: rgba(0,0,0,0.8);
+            padding: 2px;
+            box-sizing: border-box;
+        }
+        .label {
+            text-align: left;
+            font-size: 10px;
+            font-weight: bold;
+            flex: 1;
+            line-height: 21px; /* Centre vertical */
+        }
+        .select-container {
+            margin-left: 2px;
+        }
+        .select-container select {
+            background: #333;
+            color: white;
+            border: 1px solid #555;
+            padding: 1px;
+            font-size: 9px;
+            height: 20px;
+        }
+      
+        #controls {
+            position: absolute;
+            top: 10px;
+            left: 10px;
+            z-index: 20; /* Haut pour overlay */
+        }
+        #grid-controls {
+            position: absolute;
+            top: 10px;
+            right: 10px;
+            z-index: 20;
+        }
+        button {
+            margin: 5px;
+            padding: 10px;
+            background: #333;
+            color: white;
+            border: none;
+            cursor: pointer;
+        }
+        button.active {
+            background: #007bff;
+        }
+        #toggle-grid {
+            background: #ff6b35;
+        }
+        .mode-indicator {
+            position: absolute;
+            bottom: 10px;
+            left: 10px;
+            z-index: 20; /* Haut pour visible */
+            padding: 5px;
+            background: rgba(0,0,0,0.5);
+        }
+        /* Media query pour mobile/écrans étroits */
+        @media (max-width: 600px) {
+            #grid {
+                grid-template-columns: 1fr;
+                grid-template-rows: 1fr 1fr 1fr 1fr;
+                .grid-item { height: 25%; } /* Ajuste pour 4 slots */
+                width: 100%; /* Full width sur mobile pour éviter petits items */
+                margin: 0; /* Pas de marge sur mobile */
+            }
+            .label-container { height: 20px; }
+            .grid-video { height: calc(100% - 20px); }
+            .label { font-size: 9px; }
+            .select-container select { font-size: 8px; height: 18px; }
+        }
+    </style>
+</head>
+<body>
+    <div id="container">
+        <!-- Mode Unique -->
+        <video id="video" autoplay muted playsinline></video>
+      
+        <!-- Mode Grille -->
+        <div id="grid"></div>
+      
+        <!-- Controls Mode Unique (boutons générés en JS) -->
+        <div id="controls">
+            <h3>Switch streams</h3>
+            <div id="buttons-container"></div> <!-- Ici, les boutons auto -->
+        </div>
+      
+        <!-- Toggle Button -->
+        <div id="grid-controls">
+            <button id="toggle-grid" onclick="toggleGrid()">Toggle Grille</button>
+        </div>
+      
+        <!-- Indicateur de mode -->
+        <div id="mode-indicator" class="mode-indicator">Mode: Unique</div>
+    </div>
+    <script>
+        const streamList = [
+            { name: 'Météo GI (OreAdor)', url: 'https://oreador.generation-net.info/stream/gi-stream-meteo/index.m3u8' },
+            { name: 'Croisic', url: 'https://ds2-cache.quanteec.com/contents/encodings/live/6bac6633-41ad-4dd8-3432-3330-6d61-63-afab-bfcab638ff8fd/media_0.m3u8' },
+            { name: 'Biarritz (Viewsurf)', url: 'https://ds1-cache.quanteec.com/contents/encodings/live/71f91515-0da8-4ec0-3830-3130-6d61-63-a198-57f6c867e12fd/media_0.m3u8' },
+            { name: 'Turballe', url: 'https://ds1-cache.quanteec.com/contents/encodings/live/490093d5-e4b7-436c-3532-3630-6d61-63-a6b4-5ce3ebac96d6d/media_0.m3u8' },
+            { name: 'Noirmoutier', url: 'https://ds2-cache.quanteec.com/contents/encodings/live/10dd7410-f657-436d-3837-3330-6d61-63-915a-d49fd042eaeed/media_0.m3u8' },
+            // Ajoute ici d'autres : { name: 'Nouveau Spot', url: 'https://...' },
+        ];
+        const GRID_SLOTS = 4; // Limite à 4 cams en grille
+        let currentStream = 0;
+        let hlsInstances = {}; // Pour gérer plusieurs HLS en grille
+        let isGridMode = false;
+        let gridSlots = []; // Pour tracker les slots (vidéo + select)
+      
+        const video = document.getElementById('video');
+        const grid = document.getElementById('grid');
+        const controls = document.getElementById('controls');
+        const buttonsContainer = document.getElementById('buttons-container');
+        const toggleBtn = document.getElementById('toggle-grid');
+        const modeIndicator = document.getElementById('mode-indicator');
+      
+        // Fonction pour générer les boutons dynamiquement
+        function generateButtons() {
+            buttonsContainer.innerHTML = ''; // Nettoie
+            streamList.forEach((stream, index) => {
+                const button = document.createElement('button');
+                button.textContent = stream.name;
+                button.onclick = () => switchStream(index);
+                buttonsContainer.appendChild(button);
+            });
+            // Active le premier
+            if (streamList.length > 0) switchStream(0);
+        }
+      
+        function initHLS(src, videoElement, instanceKey) {
+            if (Hls.isSupported()) {
+                if (hlsInstances[instanceKey]) hlsInstances[instanceKey].destroy();
+                const hls = new Hls();
+                hls.loadSource(src);
+                hls.attachMedia(videoElement);
+                hlsInstances[instanceKey] = hls;
+                videoElement.muted = true; // Mute en grille pour éviter le bruit
+            } else if (videoElement.canPlayType('application/vnd.apple.mpegurl')) {
+                videoElement.src = src;
+                videoElement.muted = true;
+            }
+        }
+      
+        // Fonction pour changer le stream d'un slot grille spécifique
+        function changeGridStream(slotIndex, newStreamIndex) {
+            const slot = gridSlots[slotIndex];
+            if (!slot) return;
+            const newUrl = streamList[newStreamIndex].url;
+            const newName = streamList[newStreamIndex].name;
+            // Update vidéo
+            initHLS(newUrl, slot.video, `grid-${slotIndex}`);
+            // Update label
+            slot.label.textContent = newName;
+            // Update select
+            slot.select.value = newStreamIndex;
+        }
+      
+        function switchStream(index) {
+            if (isGridMode || index >= streamList.length) return; // Ignore en grille ou index invalide
+            currentStream = index;
+            initHLS(streamList[index].url, video, 'main'); // Utilise .url
+            document.querySelectorAll('#buttons-container button').forEach((btn, i) => {
+                btn.classList.toggle('active', i === index);
+            });
+        }
+      
+        function toggleGrid() {
+            isGridMode = !isGridMode;
+            if (isGridMode) {
+                // Passe en grille (limité à 4 slots)
+                video.style.display = 'none';
+                grid.style.display = 'grid';
+                controls.style.display = 'none';
+                modeIndicator.textContent = 'Mode: Grille (4 max)';
+                toggleBtn.textContent = 'Toggle Unique';
+                // Crée les slots grille
+                grid.innerHTML = ''; // Nettoie
+                gridSlots = []; // Reset tracker
+                for (let i = 0; i < GRID_SLOTS; i++) {
+                    if (i >= streamList.length) break; // Si moins de 4 streams, arrête
+                    const gridItem = document.createElement('div');
+                    gridItem.className = 'grid-item';
+                    const gridVideo = document.createElement('video');
+                    gridVideo.className = 'grid-video';
+                    gridVideo.autoplay = true;
+                    gridVideo.playsInline = true;
+                    gridItem.appendChild(gridVideo);
+                   
+                    // Label container avec label + select
+                    const labelContainer = document.createElement('div');
+                    labelContainer.className = 'label-container';
+                    const label = document.createElement('div');
+                    label.className = 'label';
+                    const selectContainer = document.createElement('div');
+                    selectContainer.className = 'select-container';
+                    const select = document.createElement('select');
+                    selectContainer.appendChild(select);
+                    labelContainer.appendChild(label);
+                    labelContainer.appendChild(selectContainer);
+                    gridItem.appendChild(labelContainer);
+                    grid.appendChild(gridItem);
+                   
+                    // Remplit le select avec toutes les options
+                    streamList.forEach((stream, idx) => {
+                        const option = document.createElement('option');
+                        option.value = idx;
+                        option.textContent = stream.name;
+                        select.appendChild(option);
+                    });
+                    select.value = i; // Default au slot i
+                   
+                    // Event listener pour changer le stream
+                    select.onchange = (e) => {
+                        const newIndex = parseInt(e.target.value);
+                        changeGridStream(i, newIndex);
+                    };
+                   
+                    // Init avec le stream par défaut (i)
+                    const defaultUrl = streamList[i].url;
+                    const defaultName = streamList[i].name;
+                    initHLS(defaultUrl, gridVideo, `grid-${i}`);
+                    label.textContent = defaultName;
+                   
+                    // Track le slot
+                    gridSlots[i] = { video: gridVideo, label, select };
+                }
+            } else {
+                // Revient en unique
+                grid.style.display = 'none';
+                video.style.display = 'block';
+                controls.style.display = 'block';
+                modeIndicator.textContent = 'Mode: Unique';
+                toggleBtn.textContent = 'Toggle Grille';
+                // Nettoie les HLS grille
+                Object.values(hlsInstances).forEach(h => h && h.destroy());
+                hlsInstances = {};
+                gridSlots = [];
+                // Relance le stream actuel
+                switchStream(currentStream);
+            }
+        }
+      
+        // Auto-start : Génère boutons et lance unique
+        generateButtons();
+    </script>
+</body>
+</html>
