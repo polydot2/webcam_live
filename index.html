@@ -109,6 +109,9 @@
         #toggle-grid {
             background: #ff6b35;
         }
+        #toggle-cycle {
+            background: #28a745; /* Vert pour cycle */
+        }
         .mode-indicator {
             position: absolute;
             bottom: 10px;
@@ -117,12 +120,24 @@
             padding: 5px;
             background: rgba(0,0,0,0.5);
         }
+
+        /* Classe pour cacher l'UI */
+        .ui-hidden #controls,
+        .ui-hidden #grid-controls,
+        .ui-hidden .mode-indicator {
+            display: none !important;
+        }
+      
+        /* Fullscreen */
+        #container:-webkit-full-screen { width: 100%; height: 100%; }
+        #container:-moz-full-screen { width: 100%; height: 100%; }
+        #container:fullscreen { width: 100%; height: 100%; }
+      
         /* Media query pour mobile/écrans étroits */
         @media (max-width: 600px) {
             #grid {
                 grid-template-columns: 1fr;
                 grid-template-rows: 1fr 1fr 1fr 1fr;
-                .grid-item { height: 25%; } /* Ajuste pour 4 slots */
                 width: 100%; /* Full width sur mobile pour éviter petits items */
                 margin: 0; /* Pas de marge sur mobile */
             }
@@ -147,9 +162,10 @@
             <div id="buttons-container"></div> <!-- Ici, les boutons auto -->
         </div>
       
-        <!-- Toggle Button -->
+        <!-- Toggle Buttons -->
         <div id="grid-controls">
             <button id="toggle-grid" onclick="toggleGrid()">Toggle Grille</button>
+            <button id="toggle-cycle" onclick="toggleCycle()">Toggle Cycle</button>
         </div>
       
         <!-- Indicateur de mode -->
@@ -165,17 +181,26 @@
             // Ajoute ici d'autres : { name: 'Nouveau Spot', url: 'https://...' },
         ];
         const GRID_SLOTS = 4; // Limite à 4 cams en grille
+        const CYCLE_INTERVAL = 10000; // 10 secondes par stream (ajuste ici si tu veux)
+        const TIMER_CHECK_INTERVAL = 30000; // Check si timer mort toutes les 30s
         let currentStream = 0;
         let hlsInstances = {}; // Pour gérer plusieurs HLS en grille
         let isGridMode = false;
+        let isCycleMode = false;
+        let cycleTimer = null; // Pour le timer auto-cycle
+        let timerCheckInterval = null; // Pour surveiller le timer
         let gridSlots = []; // Pour tracker les slots (vidéo + select)
+        let isUIHidden = false; // État du hide UI
+        let isFullscreen = false; // État fullscreen
       
         const video = document.getElementById('video');
         const grid = document.getElementById('grid');
         const controls = document.getElementById('controls');
         const buttonsContainer = document.getElementById('buttons-container');
-        const toggleBtn = document.getElementById('toggle-grid');
+        const toggleGridBtn = document.getElementById('toggle-grid');
+        const toggleCycleBtn = document.getElementById('toggle-cycle');
         const modeIndicator = document.getElementById('mode-indicator');
+        const container = document.getElementById('container');
       
         // Fonction pour générer les boutons dynamiquement
         function generateButtons() {
@@ -197,10 +222,10 @@
                 hls.loadSource(src);
                 hls.attachMedia(videoElement);
                 hlsInstances[instanceKey] = hls;
-                videoElement.muted = true; // Mute en grille pour éviter le bruit
+                videoElement.muted = false; // Pas de mute en cycle/unique
             } else if (videoElement.canPlayType('application/vnd.apple.mpegurl')) {
                 videoElement.src = src;
-                videoElement.muted = true;
+                videoElement.muted = false;
             }
         }
       
@@ -219,15 +244,48 @@
         }
       
         function switchStream(index) {
-            if (isGridMode || index >= streamList.length) return; // Ignore en grille ou index invalide
+            if (isGridMode) return; // Ignore en grille
+            if (index >= streamList.length) return; // Index invalide
             currentStream = index;
             initHLS(streamList[index].url, video, 'main'); // Utilise .url
             document.querySelectorAll('#buttons-container button').forEach((btn, i) => {
                 btn.classList.toggle('active', i === index);
             });
+            if (isCycleMode) {
+                // Reset timer pour repartir du nouveau stream
+                clearInterval(cycleTimer);
+                startCycleTimer();
+            }
+        }
+      
+        // Timer pour le cycle auto (avec try-catch et RAF pour stabilité)
+        function startCycleTimer() {
+            let lastSwitchTime = Date.now();
+            function cycleCallback() {
+                try {
+                    currentStream = (currentStream + 1) % streamList.length;
+                    switchStream(currentStream);
+                    lastSwitchTime = Date.now();
+                    console.log('Cycle switch to:', streamList[currentStream].name); // Log pour debug
+                } catch (error) {
+                    console.error('Erreur dans cycle callback:', error); // Catch sans stop
+                }
+                requestAnimationFrame(cycleCallback); // Plus stable que setInterval pur
+            }
+            cycleCallback(); // Démarre
+            // SetInterval pour timing approx (10s)
+            cycleTimer = setInterval(() => {
+                if (Date.now() - lastSwitchTime > CYCLE_INTERVAL + 2000) { // Si >12s sans switch, restart
+                    console.warn('Timer mort détecté, restart cycle');
+                    clearInterval(cycleTimer);
+                    startCycleTimer();
+                }
+            }, CYCLE_INTERVAL);
         }
       
         function toggleGrid() {
+            // Sort du cycle si actif
+            if (isCycleMode) toggleCycle();
             isGridMode = !isGridMode;
             if (isGridMode) {
                 // Passe en grille (limité à 4 slots)
@@ -235,7 +293,7 @@
                 grid.style.display = 'grid';
                 controls.style.display = 'none';
                 modeIndicator.textContent = 'Mode: Grille (4 max)';
-                toggleBtn.textContent = 'Toggle Unique';
+                toggleGridBtn.textContent = 'Toggle Unique';
                 // Crée les slots grille
                 grid.innerHTML = ''; // Nettoie
                 gridSlots = []; // Reset tracker
@@ -292,8 +350,8 @@
                 grid.style.display = 'none';
                 video.style.display = 'block';
                 controls.style.display = 'block';
-                modeIndicator.textContent = 'Mode: Unique';
-                toggleBtn.textContent = 'Toggle Grille';
+                modeIndicator.textContent = isCycleMode ? 'Mode: Cycle' : 'Mode: Unique';
+                toggleGridBtn.textContent = 'Toggle Grille';
                 // Nettoie les HLS grille
                 Object.values(hlsInstances).forEach(h => h && h.destroy());
                 hlsInstances = {};
@@ -302,6 +360,69 @@
                 switchStream(currentStream);
             }
         }
+      
+        function toggleCycle() {
+            // Sort de la grille si active
+            if (isGridMode) toggleGrid();
+            isCycleMode = !isCycleMode;
+            if (isCycleMode) {
+                // Lance le cycle
+                video.style.display = 'block';
+                grid.style.display = 'none';
+                controls.style.display = 'block';
+                modeIndicator.textContent = 'Mode: Cycle (auto 10s)';
+                toggleCycleBtn.textContent = 'Stop Cycle';
+                switchStream(currentStream); // Refresh current
+                startCycleTimer(); // Démarre la boucle
+            } else {
+                // Arrête le cycle
+                clearInterval(cycleTimer);
+                cycleTimer = null;
+                modeIndicator.textContent = 'Mode: Unique';
+                toggleCycleBtn.textContent = 'Toggle Cycle';
+                switchStream(currentStream); // Refresh sans auto
+            }
+        }
+      
+        // Toggle hide UI (touche 'H')
+        function toggleUI() {
+            isUIHidden = !isUIHidden;
+            document.body.classList.toggle('ui-hidden', isUIHidden);
+            // Met à jour l'indicateur si visible
+            if (!isUIHidden) {
+                modeIndicator.textContent = isCycleMode ? 'Mode: Cycle (auto 10s)' : (isGridMode ? 'Mode: Grille (4 max)' : 'Mode: Unique');
+            }
+        }
+      
+        // Toggle fullscreen (touche 'F')
+        function toggleFullscreen() {
+            isFullscreen = !isFullscreen;
+            if (isFullscreen) {
+                if (container.requestFullscreen) container.requestFullscreen();
+                else if (container.webkitRequestFullscreen) container.webkitRequestFullscreen();
+                else if (container.mozRequestFullScreen) container.mozRequestFullScreen();
+                else if (container.msRequestFullscreen) container.msRequestFullscreen();
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+                else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
+                else if (document.mozCancelFullScreen) document.mozCancelFullScreen();
+                else if (document.msExitFullscreen) document.msExitFullscreen();
+            }
+        }
+      
+        // Écouteur global pour touches
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'H' || e.key === 'h') {
+                e.preventDefault();
+                toggleUI();
+            } else if (e.key === 'F' || e.key === 'f') {
+                e.preventDefault();
+                toggleFullscreen();
+            } else if (e.key === 'C' || e.key === 'c') {
+                e.preventDefault();
+                toggleCycle(); // Toggle cycle avec 'C'
+            }
+        });
       
         // Auto-start : Génère boutons et lance unique
         generateButtons();
